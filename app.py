@@ -86,6 +86,20 @@ async def navidrome_get(path: str, params: dict) -> dict:
     return r.json()
 
 
+REQUEST_DROP_HEADERS = {"host", "content-length", "connection", "transfer-encoding"}
+RESPONSE_DROP_HEADERS = {"content-length", "content-encoding", "transfer-encoding", "connection"}
+
+
+async def forward(request: Request, url: str, body: bytes) -> Response:
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in REQUEST_DROP_HEADERS}
+    r = await client.request(request.method, url, params=request.query_params,
+                             content=body, headers=headers)
+    # httpx has already decoded the body, so Content-Encoding must not be relayed.
+    # Headers like X-Total-Count and Access-Control-* must be, or the browser UI breaks.
+    headers = {k: v for k, v in r.headers.items() if k.lower() not in RESPONSE_DROP_HEADERS}
+    return Response(content=r.content, status_code=r.status_code, headers=headers)
+
+
 async def fetch_song(song_id: str, base_params: dict) -> dict | None:
     params = dict(base_params)
     params["id"] = song_id
@@ -250,27 +264,19 @@ async def smart_similar_songs(params: dict, endpoint_key: str) -> Response:
 # ---------------------------------------------------------------------------
 # Catch-all passthrough + router for the intercepted endpoints
 # ---------------------------------------------------------------------------
-@app.api_route("/rest/{path:path}", methods=["GET", "POST"])
+@app.api_route("/rest/{path:path}", methods=["GET", "POST", "OPTIONS"])
 async def rest_router(path: str, request: Request):
     key = path.lower()
     body = await request.body()
 
-    # Subsonic clients often send POST parameters as a form body, not in the query string
-    params = dict(parse_qsl(body.decode("utf-8", "replace"))) if request.method == "POST" else {}
-    params.update(request.query_params)
-
-    if key in SIMILAR_PATHS:
+    if request.method != "OPTIONS" and key in SIMILAR_PATHS:
+        # Subsonic clients often send POST parameters as a form body, not in the query string
+        params = dict(parse_qsl(body.decode("utf-8", "replace"))) if request.method == "POST" else {}
+        params.update(request.query_params)
         return await smart_similar_songs(params, key.replace(".view", ""))
 
     # transparent passthrough for everything else (streaming, art, playlists...)
-    url = f"{NAVIDROME_URL}/rest/{path}"
-    if request.method == "GET":
-        r = await client.get(url, params=request.query_params)
-    else:
-        r = await client.post(url, params=request.query_params, content=body,
-                               headers={"content-type": request.headers.get("content-type", "")})
-    return Response(content=r.content, status_code=r.status_code,
-                     media_type=r.headers.get("content-type"))
+    return await forward(request, f"{NAVIDROME_URL}/rest/{path}", body)
 
 
 @app.get("/healthz")
@@ -280,15 +286,7 @@ async def healthz():
 
 # Navidrome's native API (/auth/login, /api/...) and anything else outside
 # /rest is forwarded untouched. Must stay below the routes above.
-PASSTHROUGH_DROP_HEADERS = {"host", "content-length", "connection", "transfer-encoding"}
-
-
-@app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+@app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
 async def catch_all_passthrough(path: str, request: Request):
-    url = f"{NAVIDROME_URL}/{path}"
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in PASSTHROUGH_DROP_HEADERS}
     body = await request.body()
-    r = await client.request(request.method, url, params=request.query_params,
-                             content=body, headers=headers)
-    return Response(content=r.content, status_code=r.status_code,
-                     media_type=r.headers.get("content-type"))
+    return await forward(request, f"{NAVIDROME_URL}/{path}", body)
