@@ -1,0 +1,16 @@
+# Add this service to your existing docker-compose.yml, alongside
+# navidrome, audiomuse-ai, soulsync, etc. Then point Feishin (and any
+# other Subsonic client) at http://<host>:4534 instead of Navidrome's port.
+
+  smart-radio-proxy:
+    build: ./smart-radio
+    container_name: smart-radio-proxy
+    restart: unless-stopped
+    env_file:
+      - ./smart-radio/.env
+    ports:
+      - "4534:4534"
+    command: uvicorn app:app --host 0.0.0.0 --port 4534
+    depends_on:
+      - navidrome
+      - audiomuse-ai
