@@ -32,7 +32,8 @@ from urllib.parse import parse_qsl
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("smart-radio")
@@ -87,17 +88,25 @@ async def navidrome_get(path: str, params: dict) -> dict:
 
 
 REQUEST_DROP_HEADERS = {"host", "content-length", "connection", "transfer-encoding"}
-RESPONSE_DROP_HEADERS = {"content-length", "content-encoding", "transfer-encoding", "connection"}
+RESPONSE_DROP_HEADERS = {"connection", "keep-alive", "transfer-encoding"}
+# Navidrome sends SSE keepalives every 15s, so the read timeout must be longer than that.
+UPSTREAM_TIMEOUT = httpx.Timeout(15.0, read=120.0)
 
 
 async def forward(request: Request, url: str, body: bytes) -> Response:
     headers = {k: v for k, v in request.headers.items() if k.lower() not in REQUEST_DROP_HEADERS}
-    r = await client.request(request.method, url, params=request.query_params,
-                             content=body, headers=headers)
-    # httpx has already decoded the body, so Content-Encoding must not be relayed.
-    # Headers like X-Total-Count and Access-Control-* must be, or the browser UI breaks.
+    # Navidrome builds absolute URLs (e.g. album art in getAlbumInfo) from these headers,
+    # so they must describe the address clients use, not the internal Navidrome address.
+    headers.setdefault("x-forwarded-host", request.headers.get("host", ""))
+    headers.setdefault("x-forwarded-proto", request.url.scheme)
+    upstream = client.build_request(request.method, url, params=request.query_params,
+                                    content=body, headers=headers, timeout=UPSTREAM_TIMEOUT)
+    r = await client.send(upstream, stream=True)
+    # Stream instead of buffering, so SSE (/api/events) and large media work.
+    # Raw bytes are relayed, so Content-Encoding stays and the browser decodes it.
     headers = {k: v for k, v in r.headers.items() if k.lower() not in RESPONSE_DROP_HEADERS}
-    return Response(content=r.content, status_code=r.status_code, headers=headers)
+    return StreamingResponse(r.aiter_raw(), status_code=r.status_code, headers=headers,
+                             background=BackgroundTask(r.aclose))
 
 
 async def fetch_song(song_id: str, base_params: dict) -> dict | None:
