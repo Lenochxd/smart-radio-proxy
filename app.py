@@ -28,6 +28,7 @@ import time
 import asyncio
 import logging
 from typing import Any
+from urllib.parse import parse_qsl
 
 import httpx
 from fastapi import FastAPI, Request
@@ -161,8 +162,7 @@ def candidate_distance(cand: dict) -> float:
 # ---------------------------------------------------------------------------
 # The intercepted endpoint
 # ---------------------------------------------------------------------------
-async def smart_similar_songs(request: Request, endpoint_key: str) -> Response:
-    params = dict(request.query_params)
+async def smart_similar_songs(params: dict, endpoint_key: str) -> Response:
     seed_id = params.get("id")
     requested_count = int(params.get("count", DEFAULT_COUNT))
     wants_xml = params.get("f", "xml").lower() != "json"
@@ -253,15 +253,20 @@ async def smart_similar_songs(request: Request, endpoint_key: str) -> Response:
 @app.api_route("/rest/{path:path}", methods=["GET", "POST"])
 async def rest_router(path: str, request: Request):
     key = path.lower()
+    body = await request.body()
+
+    # Subsonic clients often send POST parameters as a form body, not in the query string
+    params = dict(parse_qsl(body.decode("utf-8", "replace"))) if request.method == "POST" else {}
+    params.update(request.query_params)
+
     if key in SIMILAR_PATHS:
-        return await smart_similar_songs(request, key.replace(".view", ""))
+        return await smart_similar_songs(params, key.replace(".view", ""))
 
     # transparent passthrough for everything else (streaming, art, playlists...)
     url = f"{NAVIDROME_URL}/rest/{path}"
     if request.method == "GET":
         r = await client.get(url, params=request.query_params)
     else:
-        body = await request.body()
         r = await client.post(url, params=request.query_params, content=body,
                                headers={"content-type": request.headers.get("content-type", "")})
     return Response(content=r.content, status_code=r.status_code,
