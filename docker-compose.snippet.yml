@@ -3,7 +3,7 @@
 # other Subsonic client) at http://<host>:4534 instead of Navidrome's port.
 
   smart-radio-proxy:
-    build: ./smart-radio
+    image: ghcr.io/lenochxd/smart-radio-proxy:latest
     container_name: smart-radio-proxy
     restart: unless-stopped
     env_file:

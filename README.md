@@ -83,8 +83,11 @@ The two weights don't need to sum to 1, but it's easiest to reason about the sco
 Merge the contents of `docker-compose.snippet.yml` into your existing `docker-compose.yml` (alongside `navidrome`, `audiomuse-ai`, etc.), then:
 
 ```bash
-docker compose up -d --build smart-radio-proxy
+docker compose pull smart-radio-proxy
+docker compose up -d smart-radio-proxy
 ```
+
+The image is published to GitHub Container Registry by CI on every push to `main` (tagged `latest`) and on `v*` tags. If you'd rather build it yourself, replace the `image:` line in the snippet with `build: <path-to-this-repo>`.
 
 Or run it without Docker:
 
